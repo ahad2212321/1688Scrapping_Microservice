@@ -1,0 +1,9 @@
+.env
+__pycache__/
+*.pyc
+*.zip
+.vscode/
+images/
+*.png
+*.jpg
+*.html.bak
