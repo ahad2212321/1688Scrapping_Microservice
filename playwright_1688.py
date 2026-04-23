@@ -1,6 +1,6 @@
 """
 1688 image search using Playwright with Chinese residential proxy.
-Uses a persistent browser instance — proxy connects once at startup, reused for all searches.
+Uses  persistent browser instance — proxy connects once at startup, reused for all searches.
 """
 import asyncio
 import os
