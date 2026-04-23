@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SpainBuy — Product Search Demo</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f5f5f5; color: #222; }
+
+    header {
+      background: #fff;
+      border-bottom: 1px solid #e5e5e5;
+      padding: 16px 24px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    header h1 { font-size: 20px; font-weight: 700; color: #e85d04; }
+    header span { font-size: 13px; color: #888; }
+
+    .container { max-width: 900px; margin: 40px auto; padding: 0 20px; }
+
+    .upload-box {
+      background: #fff;
+      border: 2px dashed #ddd;
+      border-radius: 12px;
+      padding: 48px 24px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.2s;
+    }
+    .upload-box:hover, .upload-box.drag { border-color: #e85d04; }
+    .upload-box input { display: none; }
+    .upload-box .icon { font-size: 48px; margin-bottom: 12px; }
+    .upload-box p { color: #666; font-size: 15px; }
+    .upload-box strong { color: #e85d04; }
+
+    .preview-wrap { margin-top: 20px; display: none; align-items: center; gap: 16px; }
+    .preview-wrap img { width: 80px; height: 80px; object-fit: cover; border-radius: 8px; border: 1px solid #eee; }
+    .preview-wrap .filename { font-size: 14px; color: #555; }
+
+    .btn {
+      display: block;
+      width: 100%;
+      margin-top: 20px;
+      padding: 14px;
+      background: #e85d04;
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      font-size: 16px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+    .btn:hover { background: #c94e00; }
+    .btn:disabled { background: #ccc; cursor: not-allowed; }
+
+    .status {
+      margin-top: 16px;
+      text-align: center;
+      font-size: 14px;
+      color: #888;
+      min-height: 20px;
+    }
+    .status.error { color: #e00; }
+
+    .results { margin-top: 32px; display: none; }
+    .results h2 { font-size: 16px; font-weight: 600; margin-bottom: 16px; color: #444; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      background: #fff;
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.08);
+      transition: transform 0.15s, box-shadow 0.15s;
+    }
+    .card:hover { transform: translateY(-2px); box-shadow: 0 4px 12px rgba(0,0,0,0.12); }
+    .card img {
+      width: 100%;
+      aspect-ratio: 1;
+      object-fit: cover;
+      background: #f0f0f0;
+      display: block;
+    }
+    .card-body { padding: 10px 12px 14px; }
+    .card-title {
+      font-size: 12px;
+      color: #444;
+      line-height: 1.4;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      margin-bottom: 8px;
+    }
+    .card-price {
+      font-size: 18px;
+      font-weight: 700;
+      color: #e85d04;
+    }
+    .card-price span { font-size: 12px; font-weight: 400; color: #999; margin-left: 4px; }
+
+    .spinner {
+      display: inline-block;
+      width: 18px; height: 18px;
+      border: 2px solid #fff;
+      border-top-color: transparent;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      vertical-align: middle;
+      margin-right: 8px;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .note {
+      margin-top: 32px;
+      padding: 12px 16px;
+      background: #fff8f0;
+      border-left: 3px solid #e85d04;
+      border-radius: 4px;
+      font-size: 13px;
+      color: #666;
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>SpainBuy</h1>
+  <span>Wholesale Search — POC Demo</span>
+</header>
+
+<div class="container">
+
+  <div class="upload-box" id="dropzone">
+    <input type="file" id="fileInput" accept="image/*">
+    <div class="icon">📷</div>
+    <p>Drop a product image here or <strong>click to upload</strong></p>
+    <p style="font-size:12px;color:#aaa;margin-top:8px;">JPG, PNG, WEBP — max 10MB</p>
+  </div>
+
+  <div class="preview-wrap" id="previewWrap">
+    <img id="previewImg" src="" alt="preview">
+    <div class="filename" id="fileName"></div>
+  </div>
+
+  <button class="btn" id="searchBtn" disabled>Search</button>
+  <div class="status" id="status"></div>
+
+  <div class="results" id="results">
+    <h2 id="resultsTitle"></h2>
+    <div class="grid" id="grid"></div>
+  </div>
+
+  <div class="note">
+    ℹ️ This demo calls the live scraper running locally on port 8000. Results are real wholesale products from 1688.com — no branding or links are shown to end users.
+  </div>
+
+</div>
+
+<script>
+  const dropzone = document.getElementById('dropzone');
+  const fileInput = document.getElementById('fileInput');
+  const searchBtn = document.getElementById('searchBtn');
+  const status = document.getElementById('status');
+  const results = document.getElementById('results');
+  const grid = document.getElementById('grid');
+  const previewWrap = document.getElementById('previewWrap');
+  const previewImg = document.getElementById('previewImg');
+  const fileName = document.getElementById('fileName');
+  const resultsTitle = document.getElementById('resultsTitle');
+
+  let selectedFile = null;
+
+  dropzone.addEventListener('click', () => fileInput.click());
+  dropzone.addEventListener('dragover', e => { e.preventDefault(); dropzone.classList.add('drag'); });
+  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('drag'));
+  dropzone.addEventListener('drop', e => {
+    e.preventDefault();
+    dropzone.classList.remove('drag');
+    const file = e.dataTransfer.files[0];
+    if (file && file.type.startsWith('image/')) setFile(file);
+  });
+
+  fileInput.addEventListener('change', () => {
+    if (fileInput.files[0]) setFile(fileInput.files[0]);
+  });
+
+  function setFile(file) {
+    selectedFile = file;
+    const reader = new FileReader();
+    reader.onload = e => {
+      previewImg.src = e.target.result;
+      previewWrap.style.display = 'flex';
+      fileName.textContent = file.name + ' (' + (file.size / 1024).toFixed(0) + ' KB)';
+    };
+    reader.readAsDataURL(file);
+    searchBtn.disabled = false;
+    results.style.display = 'none';
+    status.textContent = '';
+    status.className = 'status';
+  }
+
+  searchBtn.addEventListener('click', async () => {
+    if (!selectedFile) return;
+
+    searchBtn.disabled = true;
+    searchBtn.innerHTML = '<span class="spinner"></span>Searching...';
+    status.textContent = 'Uploading image and searching...';
+    status.className = 'status';
+    results.style.display = 'none';
+    grid.innerHTML = '';
+
+    const form = new FormData();
+    form.append('file', selectedFile);
+
+    try {
+      const res = await fetch('http://localhost:8000/search', {
+        method: 'POST',
+        body: form,
+      });
+
+      if (!res.ok) throw new Error('Search failed: ' + res.status);
+
+      const data = await res.json();
+      const products = data.products || [];
+
+      if (products.length === 0) {
+        status.textContent = 'No matching products found. Try a different image.';
+        status.className = 'status error';
+      } else {
+        status.textContent = '';
+        resultsTitle.textContent = products.length + ' matching products found';
+        results.style.display = 'block';
+
+        products.forEach(p => {
+          const card = document.createElement('div');
+          card.className = 'card';
+
+          // Proxy image through scraper to avoid alicdn hotlink block
+          const imgSrc = 'http://localhost:8000/proxy-image?url=' + encodeURIComponent(p.image);
+
+          card.innerHTML = `
+            <img src="${imgSrc}" alt="${p.title}" loading="lazy" onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%22160%22 height=%22160%22><rect fill=%22%23f0f0f0%22 width=%22160%22 height=%22160%22/><text x=%2250%25%22 y=%2250%25%22 dominant-baseline=%22middle%22 text-anchor=%22middle%22 fill=%22%23aaa%22>No image</text></svg>'">
+            <div class="card-body">
+              <div class="card-title">${p.title}</div>
+              <div class="card-price">¥${p.price_cny}<span>CNY</span></div>
+            </div>
+          `;
+          grid.appendChild(card);
+        });
+      }
+    } catch (err) {
+      status.textContent = 'Error: ' + err.message;
+      status.className = 'status error';
+    } finally {
+      searchBtn.disabled = false;
+      searchBtn.textContent = 'Search ';
+    }
+  });
+</script>
+
+</body>
+</html>

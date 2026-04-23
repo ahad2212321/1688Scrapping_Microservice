@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: spainbuy-scraper
+    runtime: python
+    buildCommand: pip install -r requirements.txt && python -m playwright install chromium
+    startCommand: python index.py
+    envVars:
+      - key: OXYLABS_RESIDENTIAL_USER
+        sync: false
+      - key: OXYLABS_RESIDENTIAL_PASS
+        sync: false
+      - key: IMGBB_KEY
+        sync: false
