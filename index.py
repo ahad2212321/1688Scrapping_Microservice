@@ -1,7 +1,7 @@
 import os
 import re
 import json
-import base64
+import base64a
 import asyncio
 import urllib.parse
 import httpx
