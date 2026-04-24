@@ -19,6 +19,7 @@ PROXY_PASS = os.getenv("OXYLABS_RESIDENTIAL_PASS")
 _browser: Optional[Browser] = None
 _playwright_instance = None
 _lock = asyncio.Lock()
+_keepalive_task = None
 
 
 async def get_browser() -> Browser:
@@ -51,6 +52,9 @@ async def get_browser() -> Browser:
             if '"country":"CN"' in body or '"CN"' in body:
                 print(f"[Playwright] ✅ Chinese IP confirmed on attempt {attempt + 1}")
                 _browser = browser
+                # Start keepalive background task
+                global _keepalive_task
+                _keepalive_task = asyncio.create_task(_keepalive_loop())
                 return _browser
             else:
                 print(f"[Playwright] Non-CN IP on attempt {attempt + 1}, retrying...")
@@ -75,13 +79,36 @@ async def get_browser() -> Browser:
 
 async def close_browser():
     """Shutdown the persistent browser (call on app shutdown)."""
-    global _browser, _playwright_instance
+    global _browser, _playwright_instance, _keepalive_task
+    if _keepalive_task:
+        _keepalive_task.cancel()
+        _keepalive_task = None
     if _browser:
         await _browser.close()
         _browser = None
     if _playwright_instance:
         await _playwright_instance.stop()
         _playwright_instance = None
+
+
+_keepalive_task = None
+
+
+async def _keepalive_loop():
+    """Ping 1688 every 3 minutes to keep proxy connection warm."""
+    while True:
+        await asyncio.sleep(180)  # 3 minutes
+        try:
+            if _browser and _browser.is_connected():
+                ctx = await _browser.new_context()
+                page = await ctx.new_page()
+                await page.goto("https://s.1688.com", timeout=30000, wait_until="commit")
+                await ctx.close()
+                print("[Playwright] Keepalive ping OK")
+        except Exception as e:
+            print(f"[Playwright] Keepalive failed: {e}")
+            global _browser
+            _browser = None  # Force reconnect on next search
 
 
 async def search_1688_by_image_bytes(image_bytes: bytes) -> List[Dict]:
