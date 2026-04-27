@@ -97,6 +97,10 @@ _keepalive_task = None
 async def _keepalive_loop():
     """Ping 1688 every 3 minutes to keep proxy connection warm."""
     while True:
+async def _keepalive_loop():
+    """Ping 1688 every 3 minutes to keep proxy connection warm."""
+    global _browser
+    while True:
         await asyncio.sleep(180)  # 3 minutes
         try:
             if _browser and _browser.is_connected():
@@ -107,7 +111,6 @@ async def _keepalive_loop():
                 print("[Playwright] Keepalive ping OK")
         except Exception as e:
             print(f"[Playwright] Keepalive failed: {e}")
-            global _browser
             _browser = None  # Force reconnect on next search
 
 
