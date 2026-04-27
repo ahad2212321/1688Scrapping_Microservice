@@ -1,6 +1,6 @@
 """
 1688 image search using Playwright with Chinese residential proxy.
-Uses  persistent browser instance — proxy connects once at startup, reused for all searches.
+Uses a persistent browser instance — proxy connects once at startup, reused for all searches.
 """
 import asyncio
 import os
@@ -138,7 +138,7 @@ async def _do_search(browser: Browser, image_path: str) -> List[Dict]:
         try:
             await page.goto(
                 "https://s.1688.com/youyuan/index.htm?tab=imageSearch",
-                timeout=90000,
+                timeout=60000,
                 wait_until="commit",
             )
         except Exception as e:
@@ -146,7 +146,7 @@ async def _do_search(browser: Browser, image_path: str) -> List[Dict]:
 
         # Wait for file input
         try:
-            await page.wait_for_selector('input[type="file"]', timeout=30000)
+            await page.wait_for_selector('input[type="file"]', timeout=15000)
         except Exception as e:
             print(f"[Playwright] File input wait failed: {e}")
             return []
