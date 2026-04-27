@@ -24,7 +24,7 @@ _keepalive_task = None
 
 async def get_browser() -> Browser:
     """Get or create the persistent browser with verified Chinese proxy."""
-    global _browser, _playwright_instance
+    global _browser, _playwright_instance, _keepalive_task
     if _browser and _browser.is_connected():
         return _browser
 
@@ -52,8 +52,6 @@ async def get_browser() -> Browser:
             if '"country":"CN"' in body or '"CN"' in body:
                 print(f"[Playwright] ✅ Chinese IP confirmed on attempt {attempt + 1}")
                 _browser = browser
-                # Start keepalive background task
-                global _keepalive_task
                 _keepalive_task = asyncio.create_task(_keepalive_loop())
                 return _browser
             else:
@@ -91,12 +89,6 @@ async def close_browser():
         _playwright_instance = None
 
 
-_keepalive_task = None
-
-
-async def _keepalive_loop():
-    """Ping 1688 every 3 minutes to keep proxy connection warm."""
-    while True:
 async def _keepalive_loop():
     """Ping 1688 every 3 minutes to keep proxy connection warm."""
     global _browser
