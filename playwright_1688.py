@@ -100,6 +100,7 @@ async def search_1688_by_image_bytes(image_bytes: bytes) -> List[Dict]:
 
 async def _run_search(image_path: str) -> List[Dict]:
     """Run search with retry — reuses the persistent browser."""
+    global _browser
     async with _lock:  # Prevent concurrent searches
         for attempt in range(3):
             print(f"[Playwright] Attempt {attempt + 1}/3")
@@ -112,7 +113,6 @@ async def _run_search(image_path: str) -> List[Dict]:
             except Exception as e:
                 print(f"[Playwright] Attempt {attempt + 1} failed: {e}")
                 # Browser may be broken — reset it
-                global _browser
                 _browser = None
             await asyncio.sleep(1)
         print("[Playwright] All attempts exhausted")
