@@ -367,12 +367,7 @@ async def search_products(image_bytes: bytes) -> List[Dict]:
     Search 1688 via Playwright + Chinese residential proxy.
     Returns empty list if no products found.
     """
-    # 1. Upload to ImgBB
-    print("Uploading image to ImgBB...")
-    image_url = await upload_to_imgbb(image_bytes)
-    print(f"Uploaded: {image_url[:60]}")
-
-    # 2. Search 1688 via Playwright
+    # Search 1688 via Playwright (direct image upload — no ImgBB needed)
     print("Searching 1688 via Playwright...")
     try:
         products = await search_1688_by_image_bytes(image_bytes)
@@ -381,13 +376,6 @@ async def search_products(image_bytes: bytes) -> List[Dict]:
             return products
     except Exception as e:
         print(f"Playwright search failed: {e}")
-
-    # Google Lens fallback disabled — 1688 only
-    # try:
-    #     products = await get_products_from_google_lens(image_url)
-    #     return products
-    # except Exception as e:
-    #     print(f"Google Lens fallback failed: {e}")
 
     print("No products found")
     return []
