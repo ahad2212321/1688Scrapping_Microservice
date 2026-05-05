@@ -12,7 +12,7 @@ from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List, Dict, Optional
 from contextlib import asynccontextmanager
-from playwright_1688 import search_1688_by_image_bytes, get_browser, close_browser
+from playwright_1688 import search_1688_by_image_bytes, fetch_product_detail, get_browser, close_browser
 
 load_dotenv()
 
@@ -541,6 +541,22 @@ async def image_search(file: UploadFile = File(...)):
     except Exception as e:
         print(f"Unexpected error: {e}")
         raise HTTPException(status_code=500, detail="Search failed. Please try again.")
+
+
+@app.get("/product")
+async def product_detail(url: str):
+    """
+    Fetch full product detail from a 1688 offer page.
+    Returns: title, images[], variants[], price_cny, description, source_url
+    """
+    if not url or "1688.com" not in url:
+        raise HTTPException(status_code=400, detail="Valid 1688 product URL required")
+    try:
+        detail = await fetch_product_detail(url)
+        return detail
+    except Exception as e:
+        print(f"[/product] Error: {e}")
+        raise HTTPException(status_code=500, detail="Failed to fetch product detail")
 
 
 @app.get("/proxy-image")

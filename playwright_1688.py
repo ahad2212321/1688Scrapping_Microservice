@@ -322,3 +322,300 @@ def _extract_from_html(html: str) -> List[Dict]:
                 "source_url": source_url,
             })
     return results
+
+
+# ─────────────────────────────────────────────
+# Product detail page scraping
+# ─────────────────────────────────────────────
+
+async def fetch_product_detail(source_url: str) -> Dict:
+    """
+    Fetch full product detail from a 1688 offer page.
+    Returns images, variants (skuProps), description, and price range.
+    """
+    global _browser
+    async with _lock:
+        for attempt in range(3):
+            print(f"[ProductDetail] Attempt {attempt + 1}/3 for {source_url[:60]}")
+            try:
+                browser = await get_browser()
+                result = await _do_fetch_detail(browser, source_url)
+                if result:
+                    return result
+            except Exception as e:
+                print(f"[ProductDetail] Attempt {attempt + 1} failed: {e}")
+                _browser = None
+            await asyncio.sleep(1)
+        print("[ProductDetail] All attempts exhausted, returning empty detail")
+        return {}
+
+
+async def _do_fetch_detail(browser: Browser, source_url: str) -> Dict:
+    context = await browser.new_context(
+        viewport={"width": 1440, "height": 900},
+        user_agent=(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/122.0.0.0 Safari/537.36"
+        ),
+        locale="zh-CN",
+        timezone_id="Asia/Shanghai",
+    )
+    page = await context.new_page()
+
+    try:
+        print(f"[ProductDetail] Navigating to {source_url[:80]}...")
+        try:
+            await page.goto(source_url, timeout=60000, wait_until="domcontentloaded")
+        except Exception as e:
+            print(f"[ProductDetail] Navigation warning: {e}")
+
+        # Wait for product content to load
+        await page.wait_for_timeout(3000)
+
+        # Try to wait for key elements
+        try:
+            await page.wait_for_selector('[class*="detail"], [class*="product"], [class*="offer"]', timeout=10000)
+        except Exception:
+            pass
+
+        html = await page.content()
+        print(f"[ProductDetail] Page size: {len(html)} bytes")
+
+        # Extract via DOM first (most reliable)
+        detail = await _extract_detail_from_dom(page)
+
+        # Fill in gaps from HTML/JSON if DOM extraction was incomplete
+        if not detail.get("images") or not detail.get("variants"):
+            html_detail = _extract_detail_from_html(html)
+            if not detail.get("images") and html_detail.get("images"):
+                detail["images"] = html_detail["images"]
+            if not detail.get("variants") and html_detail.get("variants"):
+                detail["variants"] = html_detail["variants"]
+            if not detail.get("price_cny") and html_detail.get("price_cny"):
+                detail["price_cny"] = html_detail["price_cny"]
+            if not detail.get("title") and html_detail.get("title"):
+                detail["title"] = html_detail["title"]
+
+        detail["source_url"] = source_url
+        return detail
+
+    finally:
+        await context.close()
+
+
+async def _extract_detail_from_dom(page: Page) -> Dict:
+    """Extract product detail data from the live DOM."""
+    try:
+        detail = await page.evaluate(r"""
+            () => {
+                const result = { images: [], variants: [], title: '', price_cny: 0, description: '' };
+
+                // ── Title ──
+                const titleSelectors = [
+                    '[class*="title-text"]', '[class*="product-title"]',
+                    '[class*="offer-title"]', 'h1', '[class*="detailTitle"]',
+                ];
+                for (const sel of titleSelectors) {
+                    const el = document.querySelector(sel);
+                    if (el && el.textContent.trim().length > 3) {
+                        result.title = el.textContent.trim().substring(0, 200);
+                        break;
+                    }
+                }
+
+                // ── Images ──
+                // Main product images (carousel / thumbnail strip)
+                const imgSelectors = [
+                    '[class*="mainPic"] img', '[class*="main-pic"] img',
+                    '[class*="thumbItem"] img', '[class*="thumb-item"] img',
+                    '[class*="imgList"] img', '[class*="img-list"] img',
+                    '[class*="detailImg"] img', '[class*="gallery"] img',
+                ];
+                const seenImgs = new Set();
+                for (const sel of imgSelectors) {
+                    for (const img of document.querySelectorAll(sel)) {
+                        let src = img.getAttribute('src') || img.getAttribute('data-src') || '';
+                        if (src.startsWith('//')) src = 'https:' + src;
+                        // Strip size suffixes to get full-res
+                        src = src.replace(/_\d+x\d+.*?\.(jpg|png|webp)/, '.$1')
+                                 .replace(/\.jpg_\d+.*$/, '.jpg')
+                                 .replace(/\.png_\d+.*$/, '.png');
+                        if (src.startsWith('https://') && !seenImgs.has(src) && src.includes('alicdn')) {
+                            seenImgs.add(src);
+                            result.images.push(src);
+                        }
+                    }
+                }
+
+                // ── Price ──
+                const priceSelectors = [
+                    '[class*="price-text"]', '[class*="priceText"]',
+                    '[class*="price-num"]', '[class*="priceNum"]',
+                    '[class*="price"]',
+                ];
+                for (const sel of priceSelectors) {
+                    const el = document.querySelector(sel);
+                    if (el) {
+                        const text = el.textContent.replace(/[¥￥,\s]/g, '').trim();
+                        const match = text.match(/(\d+\.?\d*)/);
+                        if (match) {
+                            result.price_cny = parseFloat(match[1]);
+                            break;
+                        }
+                    }
+                }
+
+                // ── Variants (skuProps) ──
+                // 1688 renders variant groups as prop rows with clickable items
+                const propSelectors = [
+                    '[class*="sku-prop"]', '[class*="skuProp"]',
+                    '[class*="prop-item"]', '[class*="propItem"]',
+                    '[class*="sku-item"]', '[class*="skuItem"]',
+                    '[class*="attr-item"]', '[class*="attrItem"]',
+                ];
+                const variantGroups = {};
+                for (const sel of propSelectors) {
+                    for (const group of document.querySelectorAll(sel)) {
+                        // Find the label (e.g. "颜色", "尺寸")
+                        const labelEl = group.querySelector('[class*="label"], [class*="name"], dt, th');
+                        const label = labelEl ? labelEl.textContent.trim() : '';
+                        if (!label) continue;
+
+                        // Find all option values
+                        const optionEls = group.querySelectorAll('[class*="value"], [class*="option"], li, dd');
+                        const options = [];
+                        for (const opt of optionEls) {
+                            const text = opt.textContent.trim();
+                            if (text && text !== label && text.length < 50) {
+                                options.push(text);
+                            }
+                        }
+                        if (options.length > 0) {
+                            variantGroups[label] = [...new Set(options)];
+                        }
+                    }
+                }
+                result.variants = Object.entries(variantGroups).map(([name, values]) => ({ name, values }));
+
+                // ── Description (first meaningful paragraph) ──
+                const descSelectors = [
+                    '[class*="description"]', '[class*="detail-desc"]',
+                    '[class*="detailDesc"]', '[class*="product-desc"]',
+                ];
+                for (const sel of descSelectors) {
+                    const el = document.querySelector(sel);
+                    if (el) {
+                        result.description = el.textContent.trim().substring(0, 500);
+                        break;
+                    }
+                }
+
+                return result;
+            }
+        """)
+        print(f"[ProductDetail DOM] title={bool(detail.get('title'))}, images={len(detail.get('images', []))}, variants={len(detail.get('variants', []))}")
+        return detail
+    except Exception as e:
+        print(f"[ProductDetail DOM] Error: {e}")
+        return {}
+
+
+def _extract_detail_from_html(html: str) -> Dict:
+    """
+    Fallback: extract product detail from raw HTML/embedded JSON.
+    1688 detail pages embed data in window.__INIT_DATA__ or similar globals.
+    """
+    detail: Dict = {"images": [], "variants": [], "title": "", "price_cny": 0}
+
+    # ── Try embedded JSON globals ──
+    json_patterns = [
+        r'window\.__INIT_DATA__\s*=\s*(\{.*?\})\s*;',
+        r'window\.detailData\s*=\s*(\{.*?\})\s*;',
+        r'window\.offerDetail\s*=\s*(\{.*?\})\s*;',
+        r'"skuProps"\s*:\s*(\[.*?\])',
+    ]
+    for pattern in json_patterns:
+        match = re.search(pattern, html, re.DOTALL)
+        if not match:
+            continue
+        try:
+            raw = match.group(1)
+            data = json.loads(raw)
+
+            # Navigate common paths to find sku/image data
+            offer = (
+                data.get("offerDetail") or
+                data.get("detail") or
+                data.get("data", {}).get("offerDetail") or
+                data
+            )
+
+            # Images
+            main_imgs = offer.get("mainImgUrl") or offer.get("mainPicUrl") or ""
+            if isinstance(main_imgs, str) and main_imgs:
+                img = main_imgs if main_imgs.startswith("http") else "https:" + main_imgs
+                detail["images"].append(img)
+
+            img_list = offer.get("imageList") or offer.get("imgList") or []
+            for img_item in img_list:
+                url = img_item if isinstance(img_item, str) else img_item.get("imgUrl", "")
+                if url.startswith("//"):
+                    url = "https:" + url
+                if url and url not in detail["images"]:
+                    detail["images"].append(url)
+
+            # Title
+            detail["title"] = (offer.get("subject") or offer.get("title") or "")[:200]
+
+            # Price
+            price_info = offer.get("priceInfo") or offer.get("price") or {}
+            if isinstance(price_info, dict):
+                price_str = price_info.get("price") or price_info.get("priceText") or "0"
+            else:
+                price_str = str(price_info)
+            detail["price_cny"] = _parse_price(str(price_str))
+
+            # Variants (skuProps)
+            sku_props = offer.get("skuProps") or offer.get("skuModel", {}).get("skuProps") or []
+            for prop in sku_props:
+                name = prop.get("propName") or prop.get("name") or ""
+                values_raw = prop.get("value") or prop.get("values") or []
+                values = [
+                    (v.get("name") or v.get("valueName") or str(v))
+                    for v in values_raw
+                    if isinstance(v, dict)
+                ] if values_raw and isinstance(values_raw[0], dict) else [str(v) for v in values_raw]
+                if name and values:
+                    detail["variants"].append({"name": name, "values": values})
+
+            if detail["images"] or detail["variants"]:
+                break
+        except Exception as e:
+            print(f"[ProductDetail HTML] JSON parse error: {e}")
+            continue
+
+    # ── Regex fallback for images ──
+    if not detail["images"]:
+        img_matches = re.findall(r'"(?:imgUrl|mainPicUrl|imageUrl)"\s*:\s*"(//[^"]+)"', html)
+        for img in img_matches[:10]:
+            url = "https:" + img
+            if url not in detail["images"]:
+                detail["images"].append(url)
+
+    # ── Regex fallback for title ──
+    if not detail["title"]:
+        title_match = re.search(r'"subject"\s*:\s*"([^"]{5,200})"', html)
+        if title_match:
+            detail["title"] = title_match.group(1)
+
+    return detail
+
+
+def _parse_price(text: str) -> float:
+    cleaned = re.sub(r"[¥￥,\s]", "", text)
+    match = re.search(r"(\d+\.?\d*)", cleaned)
+    try:
+        return float(match.group(1)) if match else 0.0
+    except ValueError:
+        return 0.0
