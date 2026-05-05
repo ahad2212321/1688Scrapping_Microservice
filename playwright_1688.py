@@ -42,7 +42,7 @@ async def get_browser() -> Browser:
                 "password": PROXY_PASS,
             },
         )
-        # Verify we have a Chinese IP before accepting this browser
+        # Verify we have a Chinese IP   before accepting this browser
         try:
             ctx = await browser.new_context()
             page = await ctx.new_page()
@@ -325,13 +325,29 @@ def _extract_from_html(html: str) -> List[Dict]:
 
 
 # ─────────────────────────────────────────────
-# Product detail page scraping
+# Product detail page scraping her
 # ─────────────────────────────────────────────
 
 async def fetch_product_detail(source_url: str) -> Dict:
     """
     Fetch full product detail from a 1688 offer page.
     Returns images, variants (skuProps), description, and price range.
+
+    Called by the /product endpoint when a user opens a product detail page.
+    Uses the same persistent browser + Chinese residential proxy as image search.
+
+    Return shape:
+        {
+            "title": str,
+            "price_cny": float,
+            "images": [str, ...],       # full-res alicdn URLs, up to 10
+            "variants": [               # e.g. [{"name": "颜色", "values": ["红", "蓝"]}]
+                {"name": str, "values": [str, ...]},
+                ...
+            ],
+            "description": str,
+            "source_url": str
+        }
     """
     global _browser
     async with _lock:
@@ -528,7 +544,7 @@ def _extract_detail_from_html(html: str) -> Dict:
     """
     detail: Dict = {"images": [], "variants": [], "title": "", "price_cny": 0}
 
-    # ── Try embedded JSON globals ──
+    # ── Try embedded JSON global ──
     json_patterns = [
         r'window\.__INIT_DATA__\s*=\s*(\{.*?\})\s*;',
         r'window\.detailData\s*=\s*(\{.*?\})\s*;',
@@ -551,7 +567,7 @@ def _extract_detail_from_html(html: str) -> Dict:
                 data
             )
 
-            # Images
+            # Imagess
             main_imgs = offer.get("mainImgUrl") or offer.get("mainPicUrl") or ""
             if isinstance(main_imgs, str) and main_imgs:
                 img = main_imgs if main_imgs.startswith("http") else "https:" + main_imgs
