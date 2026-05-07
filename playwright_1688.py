@@ -389,9 +389,19 @@ async def _do_fetch_detail(browser: Browser, source_url: str) -> Dict:
         # Wait for product content to load
         await page.wait_for_timeout(3000)
 
-        # Try to wait for key elements
+        # Try to wait for SKU props to render (React components)
         try:
-            await page.wait_for_selector('[class*="detail"], [class*="product"], [class*="offer"]', timeout=10000)
+            await page.wait_for_selector(
+                '[class*="sku"], [class*="prop"], [class*="variant"], [class*="attr"]',
+                timeout=8000
+            )
+        except Exception:
+            pass
+
+        # Scroll to trigger lazy-loaded content
+        try:
+            await page.evaluate("window.scrollTo(0, 500)")
+            await page.wait_for_timeout(1500)
         except Exception:
             pass
 
@@ -421,16 +431,34 @@ async def _do_fetch_detail(browser: Browser, source_url: str) -> Dict:
 
 
 async def _extract_detail_from_dom(page: Page) -> Dict:
-    """Extract product detail data from the live DOM."""
+    """
+    Extract product detail from the live DOM.
+    1688 detail pages use React-rendered components — we wait for them to settle
+    then extract via multiple selector strategies.
+    """
     try:
+        # Wait longer for React to render SKU props
+        await page.wait_for_timeout(2000)
+
+        # Try to trigger SKU prop rendering by scrolling
+        try:
+            await page.evaluate("window.scrollTo(0, 400)")
+            await page.wait_for_timeout(1000)
+        except Exception:
+            pass
+
         detail = await page.evaluate(r"""
             () => {
                 const result = { images: [], variants: [], title: '', price_cny: 0, description: '' };
 
                 // ── Title ──
                 const titleSelectors = [
-                    '[class*="title-text"]', '[class*="product-title"]',
-                    '[class*="offer-title"]', 'h1', '[class*="detailTitle"]',
+                    '[class*="title-text"]',
+                    '[class*="product-title"]',
+                    '[class*="offer-title"]',
+                    '[class*="detailTitle"]',
+                    '.title-text',
+                    'h1',
                 ];
                 for (const sel of titleSelectors) {
                     const el = document.querySelector(sel);
@@ -441,33 +469,49 @@ async def _extract_detail_from_dom(page: Page) -> Dict:
                 }
 
                 // ── Images ──
-                // Main product images (carousel / thumbnail strip)
-                const imgSelectors = [
-                    '[class*="mainPic"] img', '[class*="main-pic"] img',
-                    '[class*="thumbItem"] img', '[class*="thumb-item"] img',
-                    '[class*="imgList"] img', '[class*="img-list"] img',
-                    '[class*="detailImg"] img', '[class*="gallery"] img',
-                ];
                 const seenImgs = new Set();
+                const addImg = (src) => {
+                    if (!src) return;
+                    if (src.startsWith('//')) src = 'https:' + src;
+                    // Strip thumbnail size suffixes to get full-res
+                    src = src.replace(/_\d+x\d+q\d+\.(jpg|png|webp)/i, '.$1')
+                             .replace(/_\d+x\d+\.(jpg|png|webp)/i, '.$1')
+                             .replace(/\.jpg_\d+.*$/, '.jpg')
+                             .replace(/\.png_\d+.*$/, '.png')
+                             .replace(/\.webp_\d+.*$/, '.webp');
+                    if (src.startsWith('https://') && !seenImgs.has(src) &&
+                        (src.includes('alicdn') || src.includes('1688'))) {
+                        seenImgs.add(src);
+                        result.images.push(src);
+                    }
+                };
+
+                const imgSelectors = [
+                    '[class*="mainPic"] img',
+                    '[class*="main-pic"] img',
+                    '[class*="thumbItem"] img',
+                    '[class*="thumb-item"] img',
+                    '[class*="imgList"] img',
+                    '[class*="img-list"] img',
+                    '[class*="detailImg"] img',
+                    '[class*="gallery"] img',
+                    '[class*="imageGallery"] img',
+                    '[class*="image-gallery"] img',
+                ];
                 for (const sel of imgSelectors) {
                     for (const img of document.querySelectorAll(sel)) {
-                        let src = img.getAttribute('src') || img.getAttribute('data-src') || '';
-                        if (src.startsWith('//')) src = 'https:' + src;
-                        // Strip size suffixes to get full-res
-                        src = src.replace(/_\d+x\d+.*?\.(jpg|png|webp)/, '.$1')
-                                 .replace(/\.jpg_\d+.*$/, '.jpg')
-                                 .replace(/\.png_\d+.*$/, '.png');
-                        if (src.startsWith('https://') && !seenImgs.has(src) && src.includes('alicdn')) {
-                            seenImgs.add(src);
-                            result.images.push(src);
-                        }
+                        addImg(img.getAttribute('src') || img.getAttribute('data-src') || img.getAttribute('data-lazy') || '');
                     }
                 }
 
                 // ── Price ──
                 const priceSelectors = [
-                    '[class*="price-text"]', '[class*="priceText"]',
-                    '[class*="price-num"]', '[class*="priceNum"]',
+                    '[class*="price-text"]',
+                    '[class*="priceText"]',
+                    '[class*="price-num"]',
+                    '[class*="priceNum"]',
+                    '[class*="price-range"]',
+                    '[class*="priceRange"]',
                     '[class*="price"]',
                 ];
                 for (const sel of priceSelectors) {
@@ -475,62 +519,157 @@ async def _extract_detail_from_dom(page: Page) -> Dict:
                     if (el) {
                         const text = el.textContent.replace(/[¥￥,\s]/g, '').trim();
                         const match = text.match(/(\d+\.?\d*)/);
-                        if (match) {
+                        if (match && parseFloat(match[1]) > 0) {
                             result.price_cny = parseFloat(match[1]);
                             break;
                         }
                     }
                 }
 
-                // ── Variants (skuProps) ──
-                // 1688 renders variant groups as prop rows with clickable items
-                const propSelectors = [
-                    '[class*="sku-prop"]', '[class*="skuProp"]',
-                    '[class*="prop-item"]', '[class*="propItem"]',
-                    '[class*="sku-item"]', '[class*="skuItem"]',
-                    '[class*="attr-item"]', '[class*="attrItem"]',
-                ];
-                const variantGroups = {};
-                for (const sel of propSelectors) {
-                    for (const group of document.querySelectorAll(sel)) {
-                        // Find the label (e.g. "颜色", "尺寸")
-                        const labelEl = group.querySelector('[class*="label"], [class*="name"], dt, th');
-                        const label = labelEl ? labelEl.textContent.trim() : '';
-                        if (!label) continue;
+                // ── Variants — Strategy 1: skuProp rows (most common on 1688) ──
+                // 1688 renders variants as: label row + clickable value chips
+                const variantMap = {};
 
-                        // Find all option values
-                        const optionEls = group.querySelectorAll('[class*="value"], [class*="option"], li, dd');
-                        const options = [];
-                        for (const opt of optionEls) {
-                            const text = opt.textContent.trim();
-                            if (text && text !== label && text.length < 50) {
-                                options.push(text);
+                // Try multiple container selectors
+                const containerSelectors = [
+                    '[class*="sku-prop"]',
+                    '[class*="skuProp"]',
+                    '[class*="prop-item"]',
+                    '[class*="propItem"]',
+                    '[class*="sku-item"]',
+                    '[class*="skuItem"]',
+                    '[class*="attr-item"]',
+                    '[class*="attrItem"]',
+                    '[class*="sku-list"]',
+                    '[class*="skuList"]',
+                ];
+
+                for (const sel of containerSelectors) {
+                    const groups = document.querySelectorAll(sel);
+                    if (groups.length === 0) continue;
+
+                    for (const group of groups) {
+                        // Find label — try multiple patterns
+                        let label = '';
+                        const labelSelectors = [
+                            '[class*="label"]',
+                            '[class*="name"]',
+                            '[class*="title"]',
+                            'dt',
+                            'th',
+                            'span:first-child',
+                        ];
+                        for (const lSel of labelSelectors) {
+                            const lEl = group.querySelector(lSel);
+                            if (lEl) {
+                                const t = lEl.textContent.trim().replace(/:$/, '').replace(/：$/, '');
+                                if (t && t.length < 30) { label = t; break; }
                             }
                         }
-                        if (options.length > 0) {
-                            variantGroups[label] = [...new Set(options)];
+                        if (!label) continue;
+
+                        // Find values — try multiple patterns
+                        const valueSelectors = [
+                            '[class*="value"]',
+                            '[class*="option"]',
+                            '[class*="item"]',
+                            'li',
+                            'dd',
+                            'button',
+                            'span',
+                        ];
+                        const values = new Set();
+                        for (const vSel of valueSelectors) {
+                            for (const vEl of group.querySelectorAll(vSel)) {
+                                // Skip if it's the label itself
+                                if (vEl.textContent.trim() === label) continue;
+                                // Skip if it contains child elements that are also value containers
+                                const text = vEl.textContent.trim();
+                                if (text && text.length > 0 && text.length < 60 &&
+                                    text !== label && !text.includes('\n')) {
+                                    values.add(text);
+                                }
+                            }
+                            if (values.size > 0) break;
+                        }
+
+                        if (values.size > 0) {
+                            variantMap[label] = [...values];
+                        }
+                    }
+                    if (Object.keys(variantMap).length > 0) break;
+                }
+
+                // ── Variants — Strategy 2: scan for color/size image chips ──
+                // 1688 sometimes renders color variants as image thumbnails
+                if (Object.keys(variantMap).length === 0) {
+                    const skuImgContainers = document.querySelectorAll(
+                        '[class*="sku-img"], [class*="skuImg"], [class*="color-item"], [class*="colorItem"]'
+                    );
+                    if (skuImgContainers.length > 0) {
+                        const colorValues = [];
+                        for (const el of skuImgContainers) {
+                            const title = el.getAttribute('title') || el.getAttribute('data-value') || el.textContent.trim();
+                            if (title && title.length < 50) colorValues.push(title);
+                        }
+                        if (colorValues.length > 0) variantMap['颜色'] = colorValues;
+                    }
+                }
+
+                // ── Variants — Strategy 3: extract from page JSON data ──
+                // 1688 embeds SKU data in script tags as JSON
+                if (Object.keys(variantMap).length === 0) {
+                    const scripts = document.querySelectorAll('script');
+                    for (const script of scripts) {
+                        const content = script.textContent || '';
+                        if (!content.includes('skuProps') && !content.includes('sku_props')) continue;
+
+                        // Try to find skuProps array in script content
+                        const skuMatch = content.match(/"skuProps"\s*:\s*(\[[\s\S]*?\])\s*[,}]/);
+                        if (skuMatch) {
+                            try {
+                                const skuProps = JSON.parse(skuMatch[1]);
+                                for (const prop of skuProps) {
+                                    const name = prop.propName || prop.name || '';
+                                    const vals = (prop.value || prop.values || []).map(v =>
+                                        v.name || v.valueName || String(v)
+                                    ).filter(v => v && v.length < 60);
+                                    if (name && vals.length > 0) variantMap[name] = vals;
+                                }
+                                if (Object.keys(variantMap).length > 0) break;
+                            } catch(e) {}
                         }
                     }
                 }
-                result.variants = Object.entries(variantGroups).map(([name, values]) => ({ name, values }));
 
-                // ── Description (first meaningful paragraph) ──
+                result.variants = Object.entries(variantMap).map(([name, values]) => ({ name, values }));
+
+                // ── Description ──
                 const descSelectors = [
-                    '[class*="description"]', '[class*="detail-desc"]',
-                    '[class*="detailDesc"]', '[class*="product-desc"]',
+                    '[class*="description"]',
+                    '[class*="detail-desc"]',
+                    '[class*="detailDesc"]',
+                    '[class*="product-desc"]',
+                    '[class*="offer-detail"]',
                 ];
                 for (const sel of descSelectors) {
                     const el = document.querySelector(sel);
                     if (el) {
-                        result.description = el.textContent.trim().substring(0, 500);
-                        break;
+                        const text = el.textContent.trim();
+                        if (text.length > 10) {
+                            result.description = text.substring(0, 500);
+                            break;
+                        }
                     }
                 }
 
                 return result;
             }
         """)
-        print(f"[ProductDetail DOM] title={bool(detail.get('title'))}, images={len(detail.get('images', []))}, variants={len(detail.get('variants', []))}")
+        print(f"[ProductDetail DOM] title={bool(detail.get('title'))}, "
+              f"images={len(detail.get('images', []))}, "
+              f"variants={len(detail.get('variants', []))}, "
+              f"price={detail.get('price_cny', 0)}")
         return detail
     except Exception as e:
         print(f"[ProductDetail DOM] Error: {e}")
@@ -540,46 +679,32 @@ async def _extract_detail_from_dom(page: Page) -> Dict:
 def _extract_detail_from_html(html: str) -> Dict:
     """
     Fallback: extract product detail from raw HTML/embedded JSON.
-    1688 detail pages embed data in window.__INIT_DATA__ or similar globals.
+    1688 detail pages embed SKU data in multiple script tag patterns.
+    Tries several known structures in order of reliability.
     """
+    import json as _json
     detail: Dict = {"images": [], "variants": [], "title": "", "price_cny": 0}
 
-    # ── Try embedded JSON global ──
-    json_patterns = [
+    # ── Strategy 1: window.__INIT_DATA__ (most complete — has full skuProps) ──
+    init_patterns = [
         r'window\.__INIT_DATA__\s*=\s*(\{.*?\})\s*;',
         r'window\.detailData\s*=\s*(\{.*?\})\s*;',
         r'window\.offerDetail\s*=\s*(\{.*?\})\s*;',
-        r'"skuProps"\s*:\s*(\[.*?\])',
+        r'window\._init_data_\s*=\s*(\{.*?\})\s*;',
     ]
-    for pattern in json_patterns:
+    for pattern in init_patterns:
         match = re.search(pattern, html, re.DOTALL)
         if not match:
             continue
         try:
-            raw = match.group(1)
-            data = json.loads(raw)
-
-            # Navigate common paths to find sku/image data
+            data = _json.loads(match.group(1))
             offer = (
                 data.get("offerDetail") or
                 data.get("detail") or
                 data.get("data", {}).get("offerDetail") or
+                data.get("data", {}).get("detail") or
                 data
             )
-
-            # Imagess
-            main_imgs = offer.get("mainImgUrl") or offer.get("mainPicUrl") or ""
-            if isinstance(main_imgs, str) and main_imgs:
-                img = main_imgs if main_imgs.startswith("http") else "https:" + main_imgs
-                detail["images"].append(img)
-
-            img_list = offer.get("imageList") or offer.get("imgList") or []
-            for img_item in img_list:
-                url = img_item if isinstance(img_item, str) else img_item.get("imgUrl", "")
-                if url.startswith("//"):
-                    url = "https:" + url
-                if url and url not in detail["images"]:
-                    detail["images"].append(url)
 
             # Title
             detail["title"] = (offer.get("subject") or offer.get("title") or "")[:200]
@@ -592,38 +717,91 @@ def _extract_detail_from_html(html: str) -> Dict:
                 price_str = str(price_info)
             detail["price_cny"] = _parse_price(str(price_str))
 
-            # Variants (skuProps)
-            sku_props = offer.get("skuProps") or offer.get("skuModel", {}).get("skuProps") or []
+            # Images
+            for key in ["mainImgUrl", "mainPicUrl", "imgUrl"]:
+                val = offer.get(key, "")
+                if val:
+                    url = val if val.startswith("http") else "https:" + val
+                    if url not in detail["images"]:
+                        detail["images"].append(url)
+            for img_list_key in ["imageList", "imgList", "images"]:
+                for item in offer.get(img_list_key, []):
+                    url = item if isinstance(item, str) else item.get("imgUrl", "")
+                    if url.startswith("//"): url = "https:" + url
+                    if url and url not in detail["images"]:
+                        detail["images"].append(url)
+
+            # Variants — skuProps
+            sku_props = (
+                offer.get("skuProps") or
+                offer.get("skuModel", {}).get("skuProps") or
+                data.get("skuProps") or
+                []
+            )
             for prop in sku_props:
                 name = prop.get("propName") or prop.get("name") or ""
                 values_raw = prop.get("value") or prop.get("values") or []
-                values = [
-                    (v.get("name") or v.get("valueName") or str(v))
-                    for v in values_raw
-                    if isinstance(v, dict)
-                ] if values_raw and isinstance(values_raw[0], dict) else [str(v) for v in values_raw]
+                if not values_raw:
+                    continue
+                if isinstance(values_raw[0], dict):
+                    values = [v.get("name") or v.get("valueName") or str(v) for v in values_raw]
+                else:
+                    values = [str(v) for v in values_raw]
+                values = [v for v in values if v and len(v) < 60]
                 if name and values:
                     detail["variants"].append({"name": name, "values": values})
 
-            if detail["images"] or detail["variants"]:
+            if detail["images"] or detail["variants"] or detail["title"]:
                 break
         except Exception as e:
-            print(f"[ProductDetail HTML] JSON parse error: {e}")
+            print(f"[ProductDetail HTML] Init data parse error: {e}")
             continue
 
-    # ── Regex fallback for images ──
+    # ── Strategy 2: standalone skuProps JSON array in any script ──
+    if not detail["variants"]:
+        sku_match = re.search(r'"skuProps"\s*:\s*(\[[\s\S]*?\])\s*[,}]', html)
+        if sku_match:
+            try:
+                sku_props = _json.loads(sku_match.group(1))
+                for prop in sku_props:
+                    name = prop.get("propName") or prop.get("name") or ""
+                    values_raw = prop.get("value") or prop.get("values") or []
+                    if isinstance(values_raw, list) and values_raw:
+                        if isinstance(values_raw[0], dict):
+                            values = [v.get("name") or v.get("valueName") or "" for v in values_raw]
+                        else:
+                            values = [str(v) for v in values_raw]
+                        values = [v for v in values if v and len(v) < 60]
+                        if name and values:
+                            detail["variants"].append({"name": name, "values": values})
+            except Exception as e:
+                print(f"[ProductDetail HTML] skuProps parse error: {e}")
+
+    # ── Strategy 3: regex fallback for images ──
     if not detail["images"]:
-        img_matches = re.findall(r'"(?:imgUrl|mainPicUrl|imageUrl)"\s*:\s*"(//[^"]+)"', html)
+        img_matches = re.findall(r'"(?:imgUrl|mainPicUrl|imageUrl|mainImgUrl)"\s*:\s*"((?:https?:)?//[^"]+)"', html)
+        seen = set()
         for img in img_matches[:10]:
-            url = "https:" + img
-            if url not in detail["images"]:
+            url = ("https:" + img) if img.startswith("//") else img
+            if url not in seen:
+                seen.add(url)
                 detail["images"].append(url)
 
-    # ── Regex fallback for title ──
+    # ── Strategy 4: regex fallback for title ──
     if not detail["title"]:
-        title_match = re.search(r'"subject"\s*:\s*"([^"]{5,200})"', html)
-        if title_match:
-            detail["title"] = title_match.group(1)
+        for pattern in [r'"subject"\s*:\s*"([^"]{5,200})"', r'"title"\s*:\s*"([^"]{5,200})"']:
+            m = re.search(pattern, html)
+            if m:
+                detail["title"] = m.group(1)
+                break
+
+    # ── Strategy 5: regex fallback for price ──
+    if not detail["price_cny"]:
+        for pattern in [r'"price"\s*:\s*"([\d.]+)"', r'"priceText"\s*:\s*"([\d.]+)"']:
+            m = re.search(pattern, html)
+            if m:
+                detail["price_cny"] = float(m.group(1))
+                break
 
     return detail
 
